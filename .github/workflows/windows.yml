@@ -1,0 +1,46 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          if ($LASTEXITCODE) { exit 1 }
+          rustup default stable
+          if ($LASTEXITCODE) { exit 1 }
+          rustup toolchain install 1.85 --profile minimal
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Build with the oldest supported Rust
+        run: cargo +1.85 build --locked --workspace --target-dir target/oldest
+      - name: Build the installer
+        shell: powershell
+        run: .\scripts\build.ps1
+      - name: Install, upgrade and remove
+        shell: powershell
+        run: .\scripts\verify-install.ps1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: PositronSetup
+          path: dist/PositronSetup.exe
+          if-no-files-found: error

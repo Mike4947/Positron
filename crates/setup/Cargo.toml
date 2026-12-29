@@ -1,0 +1,13 @@
+[package]
+name = "positron-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Per-user installer for Positron, with both programs inside"
+
+[lints]
+workspace = true
+
+[dependencies]
+positron = { path = "../positron" }
