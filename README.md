@@ -5,7 +5,8 @@
 # Positron
 
 **The opposite of an Electron.**<br>
-See which apps eat your RAM, then move them into the browser you already have open.
+See which apps eat your RAM, shrink the ones you are not looking at, and move the rest into the browser you already
+have open.
 
 [![Release](https://img.shields.io/github/v/release/Mike4947/Positron?style=flat-square&label=release&color=1f5fd0)](https://github.com/Mike4947/Positron/releases/latest)
 [![Checks](https://img.shields.io/github/actions/workflow/status/Mike4947/Positron/windows.yml?branch=main&style=flat-square&label=checks)](https://github.com/Mike4947/Positron/actions/workflows/windows.yml)
@@ -30,12 +31,15 @@ them also have a web version that runs in the browser you already use.
 ## What it does
 
 - **Finds Electron apps**, even renamed ones, and shows their real share of your RAM.
+- **Compresses the ones you are not looking at.** When RAM is short, an Electron app you left minimised for 5 minutes
+  gets its memory compressed. It keeps running and opens as usual.
 - **Moves you to the web version.** It opens the page first and closes the desktop app only when you say so.
 - **Watches quietly.** One notification when RAM stays above your target. No nagging.
 - **Measures the difference** on your own PC, and says "inconclusive" when it can't tell.
 - **Stays tiny.** Under 1.3 MiB of private RAM while idle, in a 1.6 MB installer.
 
-No admin rights, no service, no analytics, no network code. It never force-closes an app.
+No admin rights, no service, no analytics, no network code. It never force-closes or suspends an app.
+[What it does to keep you safe](docs/how-it-works.md#safety)
 
 ## Install
 
@@ -51,25 +55,34 @@ No admin rights, no service, no analytics, no network code. It never force-close
 | Command | What it does |
 |---|---|
 | `positron scan` | Show RAM use and the largest apps |
+| `positron compress` | Compress minimised Electron apps now |
 | `positron switch vscode` | Move from the desktop app to the web version |
 | `positron open slack` | Open a web version |
 | `positron shortcut add slack` | Add an "Open in browser" Start menu shortcut |
 | `positron map add <name> <https address> [program.exe]` | Add your own app |
 | `positron compare vscode` | Measure desktop against web |
-| `positron settings target 75` | Change when it notifies you |
+| `positron settings target 75` | Change when it notifies you and starts compressing |
+| `positron settings compress off` | Stop compressing apps by itself |
+| `positron settings compress never slack.exe` | Leave one app alone |
 
 Slack and VS Code are built in. The tray menu does the same things.
 
 ## Does it save RAM?
 
-It can. On a clean Windows machine, VS Code in Chrome used **419 MiB less RAM** than the desktop app: the median of
-10 paired runs, with a 95% interval of 395 to 471 MiB.
+It can. There are two ways, and both were measured across the whole PC, not taken from one app's own figure.
 
-Both showed one empty window, so your own projects and extensions will change that number. Run
+| | RAM given back | Measured on |
+|---|---|---|
+| **Compress** a minimised VS Code that used about 850 MiB | about **500 MiB** | One PC at 83 to 90% RAM use, 6 pairs |
+| **Switch** VS Code to its web version in Chrome | **419 MiB**, 95% interval 395 to 471 | A clean Windows machine, 10 pairs |
+
+Your apps, projects and extensions will change these numbers. Only VS Code was measured, so run `positron compress` or
 `positron compare vscode` to get yours. [Method and raw data](docs/results.md)
 
 ## Good to know
 
+- A compressed app takes a moment longer to draw when you open it: at worst 135 ms instead of 50 ms in our tests.
+- Task Manager will show the app fall much further than the RAM you get back. Windows keeps a compressed copy.
 - The web version can do less. VS Code for the Web, for example, has no terminal or debugger.
 - Positron can't make an Electron app use your browser's engine. [No supported switch does that](docs/how-it-works.md#what-electron-does).
 - Not related to Electron, or to [Posit's Positron](https://github.com/posit-dev/positron), the data-science editor.

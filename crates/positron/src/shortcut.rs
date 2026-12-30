@@ -6,65 +6,20 @@
 use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 use windows_sys::core::{GUID, HRESULT, PCWSTR, PWSTR};
-use windows_sys::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, STGM_READ,
-};
+use windows_sys::Win32::System::Com::{CoTaskMemFree, STGM_READ};
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Programs, SHGetKnownFolderPath};
 
 use crate::apps::WebApp;
 use crate::browser::Browser;
+use crate::com::{check, Com, Interface, Method, UnknownVtbl};
 use crate::evidence::folder;
 use crate::settings::{self, ShortcutRecord};
 use crate::weburl::WebUrl;
 use crate::win::{from_wide, wide};
-
-fn check(status: HRESULT) -> io::Result<()> {
-    if status >= 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(status))
-    }
-}
-
-/// Keeps COM initialised on this thread while alive.
-pub struct Com(bool);
-
-impl Com {
-    pub fn new() -> Self {
-        let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-        // SAFETY: balanced by CoUninitialize in `drop` when it succeeds.
-        Self(unsafe { CoInitializeEx(null(), flags) } >= 0)
-    }
-}
-
-impl Default for Com {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: matches the successful call in `new`.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-type Method = *const c_void;
-
-#[repr(C)]
-struct UnknownVtbl {
-    query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
-    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
-}
 
 /// `IShellLinkW`, in the order of shobjidl_core.h. Unused methods are opaque.
 #[repr(C)]
@@ -99,39 +54,12 @@ const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_0000000
 const IID_SHELL_LINK: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
 const IID_PERSIST_FILE: GUID = GUID::from_u128(0x0000010b_0000_0000_c000_000000000046);
 
-/// An owned COM interface pointer whose first field is a pointer to `V`.
-struct Interface<V>(*mut c_void, std::marker::PhantomData<V>);
-
-impl<V> Interface<V> {
-    fn table(&self) -> &V {
-        // SAFETY: a COM object starts with a pointer to its method table, which
-        // outlives the reference we hold.
-        unsafe { &**self.0.cast::<*const V>() }
-    }
-}
-
-impl<V> Drop for Interface<V> {
-    fn drop(&mut self) {
-        // SAFETY: every interface starts with IUnknown, and we own one reference.
-        unsafe { ((**self.0.cast::<*const UnknownVtbl>()).release)(self.0) };
-    }
-}
-
 fn new_link() -> io::Result<(Interface<ShellLinkVtbl>, Interface<PersistFileVtbl>)> {
-    let mut link = null_mut();
-    let mut file = null_mut();
-    // SAFETY: outputs are live; each pointer is owned by `Interface` on success.
+    // SAFETY: both method tables match the interfaces they are asked for.
     unsafe {
-        check(CoCreateInstance(
-            &CLSID_SHELL_LINK,
-            null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_SHELL_LINK,
-            &mut link,
-        ))?;
-        let link = Interface::<ShellLinkVtbl>(link, std::marker::PhantomData);
-        check((link.table().base.query)(link.0, &IID_PERSIST_FILE, &mut file))?;
-        Ok((link, Interface(file, std::marker::PhantomData)))
+        let link: Interface<ShellLinkVtbl> = Interface::create(&CLSID_SHELL_LINK, &IID_SHELL_LINK)?;
+        let file = link.query(&IID_PERSIST_FILE)?;
+        Ok((link, file))
     }
 }
 
@@ -150,12 +78,12 @@ pub fn write(path: &Path, target: &str, arguments: &str, description: &str) -> i
     let path = wide_path(path)?;
     // SAFETY: all strings are null-terminated and live across the calls.
     unsafe {
-        check((table.set_path)(link.0, strings[0].as_ptr()))?;
-        check((table.set_arguments)(link.0, strings[1].as_ptr()))?;
-        check((table.set_description)(link.0, strings[2].as_ptr()))?;
-        check((table.set_working_directory)(link.0, strings[3].as_ptr()))?;
-        check((table.set_icon_location)(link.0, strings[0].as_ptr(), 0))?;
-        check((file.table().save)(file.0, path.as_ptr(), 1))
+        check((table.set_path)(link.raw(), strings[0].as_ptr()))?;
+        check((table.set_arguments)(link.raw(), strings[1].as_ptr()))?;
+        check((table.set_description)(link.raw(), strings[2].as_ptr()))?;
+        check((table.set_working_directory)(link.raw(), strings[3].as_ptr()))?;
+        check((table.set_icon_location)(link.raw(), strings[0].as_ptr(), 0))?;
+        check((file.table().save)(file.raw(), path.as_ptr(), 1))
     }
 }
 
@@ -168,11 +96,17 @@ pub fn read(path: &Path) -> io::Result<(String, String)> {
     let mut arguments = vec![0u16; 2048];
     // SAFETY: buffers are live and their lengths are passed in characters.
     unsafe {
-        check((file.table().load)(file.0, path.as_ptr(), STGM_READ))?;
+        check((file.table().load)(file.raw(), path.as_ptr(), STGM_READ))?;
         let table = link.table();
-        check((table.get_path)(link.0, target.as_mut_ptr(), target.len() as i32, null_mut(), 0))?;
+        check((table.get_path)(
+            link.raw(),
+            target.as_mut_ptr(),
+            target.len() as i32,
+            null_mut(),
+            0,
+        ))?;
         let length = arguments.len() as i32;
-        check((table.get_arguments)(link.0, arguments.as_mut_ptr(), length))?;
+        check((table.get_arguments)(link.raw(), arguments.as_mut_ptr(), length))?;
     }
     Ok((from_wide(&target), from_wide(&arguments)))
 }

@@ -99,8 +99,8 @@ impl std::fmt::Display for CloseError {
     }
 }
 
-/// Visible top-level windows without an owner, in front-to-back order.
-fn main_windows() -> Vec<(HWND, u32)> {
+/// Every top-level window, seen or not, in front-to-back order.
+pub(crate) fn top_level_windows() -> Vec<HWND> {
     unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
         // SAFETY: `list` is the vector passed below, alive for the whole enumeration.
         let list = unsafe { &mut *(list as *mut Vec<HWND>) };
@@ -110,7 +110,12 @@ fn main_windows() -> Vec<(HWND, u32)> {
     let mut all: Vec<HWND> = Vec::new();
     // SAFETY: the callback only runs during this call and receives a live vector.
     unsafe { EnumWindows(Some(collect), std::ptr::from_mut(&mut all) as LPARAM) };
-    all.into_iter().filter(|&w| is_main(w)).map(|w| (w, owner_pid(w))).collect()
+    all
+}
+
+/// Visible top-level windows without an owner, in front-to-back order.
+fn main_windows() -> Vec<(HWND, u32)> {
+    top_level_windows().into_iter().filter(|&w| is_main(w)).map(|w| (w, owner_pid(w))).collect()
 }
 
 fn is_main(window: HWND) -> bool {
@@ -122,7 +127,7 @@ fn is_main(window: HWND) -> bool {
     }
 }
 
-fn owner_pid(window: HWND) -> u32 {
+pub(crate) fn owner_pid(window: HWND) -> u32 {
     let mut pid = 0;
     // SAFETY: `pid` is a live output; a stale handle leaves it at zero.
     unsafe { GetWindowThreadProcessId(window, &mut pid) };
@@ -179,10 +184,11 @@ pub fn find(app: &WebApp) -> io::Result<Option<Target>> {
                 denied |= access_was_denied();
                 return None;
             };
-            // Same PID, same start time, same program: the same process.
-            let same = process::created(&handle) == known.created
-                && process::image_path(&handle) == known.path;
-            same.then(|| Member { pid: known.pid, name: sanitize(&known.name), handle })
+            process::is_same(&handle, known).then(|| Member {
+                pid: known.pid,
+                name: sanitize(&known.name),
+                handle,
+            })
         })
         .collect();
     let windows = main_windows()
@@ -383,7 +389,7 @@ pub fn describe(name: &str, outcome: &Outcome) -> String {
 pub fn open_startup_settings() -> bool {
     let (verb, page) = (wide("open"), wide("ms-settings:startupapps"));
     let null = std::ptr::null();
-    let _com = crate::shortcut::Com::new();
+    let _com = crate::com::Com::new();
     // SAFETY: both strings are fixed, null-terminated and live during the call.
     let result = unsafe {
         ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), page.as_ptr(), null, null, SW_SHOWNORMAL)

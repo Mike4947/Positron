@@ -52,7 +52,8 @@ pub struct Process {
     pub source: Source,
 }
 
-fn ticks(time: FILETIME) -> u64 {
+/// 100 ns units.
+pub fn ticks(time: FILETIME) -> u64 {
     u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
 }
 
@@ -93,6 +94,16 @@ pub fn image_path(handle: &OwnedHandle) -> Option<String> {
         }
         buffer.resize(32768, 0);
     }
+}
+
+/// Whether an open process is the one from the snapshot: same PID, same start
+/// time, same program. While the handle is open it stays that way, because
+/// Windows does not reuse a PID that still has one.
+pub fn is_same(handle: &OwnedHandle, known: &Process) -> bool {
+    known.created.is_some()
+        && known.path.is_some()
+        && created(handle) == known.created
+        && image_path(handle) == known.path
 }
 
 /// Private working set and private commit of an open process.

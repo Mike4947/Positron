@@ -1,8 +1,9 @@
 //! A stand-in for an Electron app, used only by the tests.
 //!
-//! fake_app [--on-close exit|hide|ask] [--helper] [--terminal]
+//! fake_app [--on-close exit|hide|ask] [--helper] [--terminal] [--minimised] [--memory MiB]
 //!
-//! The window never takes focus. The program ends by itself after two minutes,
+//! With --memory it fills that much and checks it again before it exits: code 0
+//! means that every byte was intact. The window never takes focus. The program ends by itself after two minutes,
 //! so a failed test cannot leave it running.
 
 #![windows_subsystem = "windows"]
@@ -16,8 +17,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-    RegisterClassW, SetWindowTextW, ShowWindow, MSG, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
-    WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
+    RegisterClassW, SetWindowTextW, ShowWindow, MSG, SW_HIDE, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
 };
 
 #[no_mangle]
@@ -27,6 +28,11 @@ static ON_CLOSE: AtomicU8 = AtomicU8::new(0);
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Different in every page, but as easy to compress as an ordinary app's memory.
+fn pattern(index: usize) -> u64 {
+    (index / 512) as u64 * 0x9e37 + index as u64 % 7
 }
 
 unsafe extern "system" fn window_proc(w: HWND, message: u32, a: WPARAM, b: LPARAM) -> LRESULT {
@@ -62,7 +68,10 @@ fn main() {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         return;
     }
-    let on_close = args.iter().position(|a| a == "--on-close").map(|i| args[i + 1].as_str());
+    let value = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].as_str());
+    let words = value("--memory").map_or(0, |mib| mib.parse::<usize>().unwrap() << 17);
+    let memory: Vec<u64> = (0..words).map(pattern).collect();
+    let on_close = value("--on-close");
     ON_CLOSE.store(
         match on_close {
             Some("hide") => 1,
@@ -83,7 +92,7 @@ fn main() {
         children.push(terminal.spawn().unwrap());
     }
 
-    let class = wide("PositronFakeApp");
+    let class = wide("Chrome_WidgetWin_1");
     let title = wide("Fake app – draft & notes");
     // SAFETY: standard window setup with live, null-terminated strings.
     unsafe {
@@ -108,11 +117,13 @@ fn main() {
             instance,
             null(),
         );
-        ShowWindow(window, SW_SHOWNOACTIVATE);
+        ShowWindow(window, if has("--minimised") { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE });
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&message);
         }
     }
     drop(children);
+    let intact = std::hint::black_box(&memory).iter().enumerate().all(|(i, &w)| w == pattern(i));
+    std::process::exit(if intact { 0 } else { 8 });
 }

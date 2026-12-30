@@ -82,11 +82,14 @@ fn version_details(path: &str) -> Option<[String; 5]> {
             let name = wide(name);
             let (mut value, mut length) = (std::ptr::null_mut(), 0u32);
             let ok = VerQueryValueW(block, name.as_ptr(), &mut value, &mut length);
-            (ok != 0 && !value.is_null() && length > 0).then_some((value, length as usize))
+            // The lengths come from the file, which may be damaged or hostile.
+            let start = (value as usize).checked_sub(block as usize)?;
+            let room = (size as usize).checked_sub(start)?;
+            (ok != 0 && length > 0).then_some((value, length as usize, room))
         };
         let mut languages = Vec::new();
-        if let Some((value, bytes)) = query("\\VarFileInfo\\Translation") {
-            let pairs = std::slice::from_raw_parts(value.cast::<[u16; 2]>(), bytes / 4);
+        if let Some((value, bytes, room)) = query("\\VarFileInfo\\Translation") {
+            let pairs = std::slice::from_raw_parts(value.cast::<[u16; 2]>(), bytes.min(room) / 4);
             languages.extend(pairs.iter().take(4).copied());
         }
         // Some files name the wrong language; these two cover nearly all of them.
@@ -98,9 +101,10 @@ fn version_details(path: &str) -> Option<[String; 5]> {
             languages
                 .iter()
                 .find_map(|[language, page]| {
-                    let (value, length) =
+                    let (value, length, room) =
                         query(&format!("\\StringFileInfo\\{language:04x}{page:04x}\\{name}"))?;
-                    let text = std::slice::from_raw_parts(value.cast::<u16>(), length);
+                    let text =
+                        std::slice::from_raw_parts(value.cast::<u16>(), length.min(room / 2));
                     Some(sanitize(&from_wide(text))).filter(|t| !t.is_empty())
                 })
                 .unwrap_or_default()

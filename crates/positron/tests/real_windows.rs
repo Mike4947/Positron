@@ -7,9 +7,11 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use positron_core::apps::WebApp;
+use positron_core::com::Com;
+use positron_core::compress::{self, Compressed, Skip};
 use positron_core::detect::{Confidence, Kind};
 use positron_core::scan;
-use positron_core::settings::custom_app;
+use positron_core::settings::{custom_app, Settings};
 use positron_core::switch::{self, CloseError, End, Outcome, Steps, Target};
 
 /// The fake app, installed in a folder laid out like an Electron app.
@@ -57,6 +59,19 @@ impl FakeApp {
 
     fn is_running(&mut self) -> bool {
         self.process.try_wait().unwrap().is_none()
+    }
+
+    /// Asks for this app only, so a test never touches the apps of whoever runs it.
+    fn compress(&self, settings: &Settings) -> Result<Compressed, Skip> {
+        let _com = Com::new();
+        let scan = scan::run().unwrap();
+        let mut answers = compress::answer(&scan, settings, Some(&self.app.exes[0]));
+        assert_eq!(answers.len(), 1);
+        answers.remove(0).1
+    }
+
+    fn is_out_of_sight(&self) -> bool {
+        compress::out_of_sight().contains(&self.process.id())
     }
 }
 
@@ -186,6 +201,56 @@ fn a_process_that_ended_after_the_question_receives_nothing() {
     fake.process.wait().unwrap();
     assert_eq!(target.request_close(), Err(CloseError::Changed));
     assert_eq!(target.wait(WAIT), Outcome::Exited);
+}
+
+#[test]
+fn a_minimised_app_is_compressed_and_keeps_running_with_its_memory_intact() {
+    let mut fake = FakeApp::start("small", &["--minimised", "--memory", "64", "--helper"]);
+    assert!(fake.is_out_of_sight());
+    // A PC with sound but no answer from Windows would be Skip::Sound, which is right.
+    let done = fake.compress(&Settings::default()).unwrap();
+    assert_eq!(done.processes, 2);
+    assert!(done.before > 64 << 20, "{done:?}");
+    assert!(done.after < done.before / 4, "{done:?}");
+    assert!(fake.is_running());
+    // It answers a normal close request, and has checked every byte by then.
+    let end = switch::guided(&fake.app, &mut yes(), Duration::from_secs(15)).unwrap();
+    assert_eq!(end, End::Finished(Outcome::Exited));
+    assert_eq!(fake.process.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn an_app_hidden_in_the_tray_can_be_compressed() {
+    let mut fake = FakeApp::start("hidden", &["--on-close", "hide", "--memory", "32"]);
+    assert_eq!(fake.compress(&Settings::default()), Err(Skip::Open));
+    assert!(!fake.is_out_of_sight());
+    assert_eq!(fake.target().unwrap().request_close(), Ok(1));
+    let deadline = Instant::now() + WAIT;
+    while !fake.is_out_of_sight() {
+        assert!(Instant::now() < deadline, "the window is still open");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done = fake.compress(&Settings::default()).unwrap();
+    assert!(done.after < done.before / 2, "{done:?}");
+    assert!(fake.is_running());
+}
+
+#[test]
+fn an_open_or_excluded_app_is_not_compressed() {
+    let mut open = FakeApp::start("open", &["--memory", "32"]);
+    assert!(!open.is_out_of_sight());
+    assert_eq!(open.compress(&Settings::default()), Err(Skip::Open));
+    let mut settings = Settings::default();
+    let excluded = FakeApp::start("excluded", &["--minimised", "--memory", "32"]);
+    settings.set_never_compress(&excluded.app.exes[0], true);
+    assert_eq!(excluded.compress(&settings), Err(Skip::Excluded));
+    // Both still have all of their memory in use.
+    let scan = scan::run().unwrap();
+    for fake in [&open, &excluded] {
+        let group = scan.groups.iter().find(|g| fake.app.matches(g)).unwrap();
+        assert!(group.private_ws > 32 << 20, "{}", group.private_ws);
+    }
+    assert!(open.is_running());
 }
 
 #[test]

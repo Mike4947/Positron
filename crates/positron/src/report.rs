@@ -1,11 +1,12 @@
 //! Words and numbers shown to the user, shared by the command line and tray.
 
 use crate::apps::{self, WebApp};
+use crate::compress::Answer;
 use crate::detect::Kind;
 use crate::group::Group;
 use crate::memory::{gib, human, Physical, GIB};
 use crate::process::Source;
-use crate::scan::{electron_share, Scan};
+use crate::scan::{electron_share, Scan, COMPRESSION};
 use crate::settings::Settings;
 
 /// "RAM 91% · 2.5 GiB above the 75% target"
@@ -88,6 +89,47 @@ pub fn notification(scan: &Scan, settings: &Settings) -> (String, String) {
     (title, text)
 }
 
+/// Shown once, the first time Positron compresses an app by itself.
+pub const FIRST_COMPRESSION: &str = "It was minimised and RAM was above your target. It keeps \
+    running and opens as usual. Click here and choose Settings to turn this off.";
+
+/// "Compressed Slack 3 min ago"
+pub fn compressed_line(name: &str, minutes: u64) -> String {
+    match minutes {
+        0 => format!("Compressed {name} just now"),
+        1..=119 => format!("Compressed {name} {minutes} min ago"),
+        _ => format!("Compressed {name} {} h ago", minutes / 60),
+    }
+}
+
+/// What the user reads after asking to compress apps now.
+pub fn compress_text(answers: &[Answer]) -> String {
+    let lines = answers.iter().map(|(name, result)| match result {
+        Ok(done) => format!(
+            "{name}: {} of private RAM before, {} now ({} process{}).",
+            human(done.before),
+            human(done.after),
+            done.processes,
+            if done.processes == 1 { "" } else { "es" }
+        ),
+        Err(reason) => format!("{name}: {reason}."),
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The effect on the whole PC, which is what counts.
+pub fn available_text(before: u64, after: u64) -> String {
+    let change = if after >= before {
+        format!("{} more", human(after - before))
+    } else {
+        format!("{} less", human(before - after))
+    };
+    format!(
+        "The PC now has {change} RAM available than before. Windows keeps a compressed copy, so \
+         expect less than the numbers above suggest. Other programs also change it."
+    )
+}
+
 /// Windows components group by bare name; apps group by their full path.
 fn is_user_app(group: &Group) -> bool {
     group.key.contains('\\')
@@ -118,9 +160,6 @@ fn hints(groups: &[Group], apps: &[WebApp]) -> Vec<String> {
     }
     lines
 }
-
-/// Windows stores compressed pages in this process.
-const COMPRESSION: &str = "memory compression";
 
 /// Part of the apps' memory is compressed or paged out, so their private RAM
 /// understates them.
@@ -308,6 +347,7 @@ pub fn scan_json(scan: &Scan, settings: &Settings, top: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compress::{Compressed, Skip};
     use crate::detect::{Confidence, Verdict};
 
     const G: u64 = 1 << 30;
@@ -377,6 +417,25 @@ mod tests {
         assert!(text.starts_with("Nothing running here"));
         // Limits of the Windows notification structure, with its terminator.
         assert!(title.encode_utf16().count() < 64 && text.encode_utf16().count() < 256);
+    }
+
+    #[test]
+    fn compressing_is_described_without_claiming_the_difference_as_saved() {
+        let done =
+            Compressed { name: "Slack".into(), processes: 6, before: 800 << 20, after: 60 << 20 };
+        let answers = [("Slack".into(), Ok(done)), ("Notes".into(), Err(Skip::Open))];
+        assert_eq!(
+            compress_text(&answers),
+            "Slack: 800 MiB of private RAM before, 60 MiB now (6 processes).\n\
+             Notes: left alone, because one of its windows is open."
+        );
+        assert!(available_text(G, 3 * G / 2).starts_with("The PC now has 512 MiB more RAM"));
+        assert!(available_text(G, G / 2).starts_with("The PC now has 512 MiB less RAM"));
+        assert_eq!(compressed_line("Slack", 0), "Compressed Slack just now");
+        assert_eq!(compressed_line("Slack", 119), "Compressed Slack 119 min ago");
+        assert_eq!(compressed_line("Slack", 120), "Compressed Slack 2 h ago");
+        // Limits of the Windows notification structure, with its terminator.
+        assert!(FIRST_COMPRESSION.encode_utf16().count() < 256);
     }
 
     #[test]

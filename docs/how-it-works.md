@@ -8,9 +8,64 @@
   it would close, asks again, checks that they still belong to the same processes and sends a normal
   close request. Save prompts are respected. If the app stays in the notification area, Positron says so.
   It never ends or suspends a process.
-- **Watch mode** is the tray app. Every 10 seconds it reads system memory and nothing else. After 30
-  seconds above the target (75%) it scans once and shows one notification. The next one needs a drop
-  below 70% and at least 10 minutes. Starting at login is off unless you turn it on.
+- **Watch mode** is the tray app. Every 10 seconds it reads system memory and which windows are out of
+  sight, and nothing else. After 30 seconds above the target (75%) it scans once and shows one
+  notification. The next one needs a drop below 70% and at least 10 minutes. Starting at login is off
+  unless you turn it on.
+- **Compressing** gives back most of the RAM of an Electron app you keep open but are not looking at.
+  See below.
+
+## Compressing apps you are not looking at
+
+A minimised Electron app keeps hundreds of MiB ready for a window nobody sees. Positron calls the
+documented [`EmptyWorkingSet`](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-emptyworkingset)
+on each of its processes. Windows then compresses that memory, normally still in RAM, and hands each page
+back the moment the app touches it. The app keeps running and is never closed, suspended or limited.
+
+The tray app does this by itself only when **all** of these are true:
+
+| Rule | Why |
+|---|---|
+| It is an Electron app, found by the same evidence as in a scan | Windows components and browsers are never touched |
+| Every window has been minimised or hidden for 5 minutes | Never an app you can see |
+| RAM is above your target | With RAM to spare there is nothing to gain |
+| It uses at least 100 MiB and under 3% of one processor | A small app is not worth it, a busy one would take the memory straight back |
+| It is not playing or recording sound | It may be in a call |
+| The PC is on mains power and at most half busy | Compressing costs processor time |
+| Windows memory compression is on | Otherwise the memory would go to the disk |
+
+It compresses one app a minute at most, and each app once until you have had it open again for 30 seconds.
+Nothing is repeated on a timer. Pausing Positron or changing these settings also stops one that is about to
+start. You can turn it off, or leave out single apps, in the tray menu or with
+`positron settings compress`. `positron compress` does it now and skips only the 5 minutes and the rules
+about size, load, target and battery.
+
+When Windows does not say whether an app is visible or using sound, Positron leaves that app alone.
+
+**What it costs.** Windows spends about 7 seconds of processor time, spread over 10 seconds, to compress a
+large app. When you open the app again, its window took 135 ms to draw instead of 50 ms in the worst case
+we could create. [Numbers](results.md#compressing-a-minimised-app)
+
+**What it does not do.** It does not lower the app's commit, and the app's own figure in Task Manager falls
+much further than the RAM you get back, because Windows keeps the compressed copy. Chromium once did the same to its own
+background processes and [removed it in 2023](https://chromium.googlesource.com/chromium/src/+/c5ebaaecf4b86ade4957c1870f9e698f6a349c3c),
+because it was bad for performance. That is why Positron waits, does it once and stays out of the way when
+RAM is not short.
+
+**Tried and left out.** A lower memory priority gave no extra benefit. Starting apps with V8's
+`--optimize-for-size` or `--memory-saver-mode` used about 9% less RAM but about 30% more processor time.
+Turning off sandboxes, opening debugging ports, injecting code, suspending processes and hard memory limits
+were ruled out, because they weaken an app's security or can break it.
+
+## Safety
+
+- Positron runs as you, without administrator rights, a service or network code.
+- To compress an app it asks Windows for two rights only: to read basic facts about the process and to
+  set its memory quota. With them it cannot read or change what is in an app, end it or start anything in it.
+- It holds a handle to each process and checks its start time and program first, so a new process with a
+  reused number cannot be hit by mistake.
+- It asks Windows which programs have an active sound session. It never opens a microphone or a sound stream.
+- An app that runs as administrator is out of reach, and Positron leaves it that way.
 
 ## What Electron does
 
@@ -44,8 +99,9 @@ the web version is the only route it offers.
 - **Some processes cannot be opened without administrator rights.** For those only, Positron uses a field of
   `NtQuerySystemInformation` that Microsoft does not document. It first checks that field against the
   documented counter and marks the figures with `~`. If the check fails, they are shown as missing.
-- **75% is a time to tell you, not a limit.** No program can safely promise a maximum. Positron does not trim
-  working sets, flush caches or change the page file, because that moves the cost elsewhere.
+- **75% is a time to act, not a limit.** No program can safely promise a maximum. Positron does not flush
+  Windows' caches, change the page file or empty working sets on a timer, because that moves the cost
+  elsewhere.
 - **Moving to the web does not free everything the desktop app used.** Part of it moves into the browser. Only
   `positron compare` shows the net effect: three pairs in alternating order, 30 s to settle and 60 s of
   samples each, measured across the whole PC. It answers "inconclusive" when the trials disagree or vary

@@ -14,6 +14,7 @@ pub const MAX_TARGET: u8 = 95;
 const MAX_FILE: u64 = 64 * 1024;
 pub const MAX_CUSTOM_APPS: usize = 32;
 const MAX_SHORTCUTS: usize = 128;
+pub const MAX_NEVER_COMPRESS: usize = 64;
 
 /// A shortcut Positron created, with what it pointed to at the time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,11 @@ pub struct ShortcutRecord {
 pub struct Settings {
     pub target: u8,
     pub browser: Option<BrowserId>,
+    /// Compress apps that are out of sight. `None` until the user has been told
+    /// about it or has chosen; it is on until they turn it off.
+    pub compress: Option<bool>,
+    /// Programs that are never compressed, as lower-case file names.
+    pub never_compress: Vec<String>,
     pub custom_apps: Vec<WebApp>,
     pub shortcuts: Vec<ShortcutRecord>,
 }
@@ -36,6 +42,8 @@ impl Default for Settings {
         Self {
             target: DEFAULT_TARGET,
             browser: None,
+            compress: None,
+            never_compress: Vec::new(),
             custom_apps: Vec::new(),
             shortcuts: Vec::new(),
         }
@@ -43,6 +51,21 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn compresses(&self) -> bool {
+        self.compress != Some(false)
+    }
+
+    /// Adds a program to the ones that are never compressed, or removes it. The
+    /// list has a limit and takes plain program names only.
+    pub fn set_never_compress(&mut self, program: &str, never: bool) {
+        let program = program.to_lowercase();
+        self.never_compress.retain(|p| *p != program);
+        let fits = self.never_compress.len() < MAX_NEVER_COMPRESS && is_program_name(&program);
+        if never && fits {
+            self.never_compress.push(program);
+        }
+    }
+
     /// Reads settings, skipping lines that are not valid. A damaged line must
     /// never stop the rest from working.
     pub fn parse(text: &str) -> Self {
@@ -59,6 +82,12 @@ impl Settings {
                     }
                 }
                 ("browser", [value]) => settings.browser = BrowserId::from_id(value.trim()),
+                ("compress", [value]) => match value.trim() {
+                    "on" => settings.compress = Some(true),
+                    "off" => settings.compress = Some(false),
+                    _ => {}
+                },
+                ("never-compress", [program]) => settings.set_never_compress(program.trim(), true),
                 ("app", [name, url, exe]) if settings.custom_apps.len() < MAX_CUSTOM_APPS => {
                     if let Ok(app) = custom_app(name, url, exe) {
                         if settings.custom_apps.iter().all(|a| a.id != app.id) {
@@ -84,6 +113,12 @@ impl Settings {
         if let Some(browser) = self.browser {
             text += &format!("browser={}\n", browser.id());
         }
+        if let Some(on) = self.compress {
+            text += &format!("compress={}\n", if on { "on" } else { "off" });
+        }
+        for program in &self.never_compress {
+            text += &format!("never-compress={program}\n");
+        }
         for app in &self.custom_apps {
             let exe = app.exes.first().map_or("", String::as_str);
             text += &format!("app={}\t{}\t{exe}\n", app.name, app.url.as_str());
@@ -99,6 +134,15 @@ fn valid_target(target: &u8) -> bool {
     (MIN_TARGET..=MAX_TARGET).contains(target)
 }
 
+/// A plain file name such as slack.exe, without a folder.
+pub fn is_program_name(name: &str) -> bool {
+    name.len() > 4
+        && name.len() <= 100
+        && name.to_ascii_lowercase().ends_with(".exe")
+        && crate::win::sanitize(name) == name
+        && !name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+}
+
 /// Checks a user-supplied mapping. `exe` may be empty when there is no desktop app.
 pub fn custom_app(name: &str, url: &str, exe: &str) -> Result<WebApp, String> {
     let name = name.trim();
@@ -111,11 +155,7 @@ pub fn custom_app(name: &str, url: &str, exe: &str) -> Result<WebApp, String> {
     }
     let url = WebUrl::parse(url).map_err(|e| e.to_string())?;
     let exe = exe.trim();
-    let plain = exe.len() > 4
-        && exe.len() <= 100
-        && exe.to_ascii_lowercase().ends_with(".exe")
-        && !exe.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\t', '\n']);
-    if !exe.is_empty() && !plain {
+    if !exe.is_empty() && !is_program_name(exe) {
         return Err("the program must be a plain file name, such as slack.exe".into());
     }
     Ok(WebApp {
@@ -193,6 +233,8 @@ mod tests {
         let settings = Settings {
             target: 80,
             browser: Some(BrowserId::Edge),
+            compress: Some(false),
+            never_compress: vec!["signal.exe".into(), "ma app.exe".into()],
             custom_apps: vec![
                 custom_app("VSCodium", "https://vscode.dev/", "VSCodium.exe").unwrap(),
                 custom_app("Wiki", "https://wiki.example.com/", "").unwrap(),
@@ -218,10 +260,35 @@ mod tests {
     }
 
     #[test]
+    fn compressing_is_on_until_the_user_turns_it_off() {
+        assert_eq!(Settings::default().compress, None);
+        assert!(Settings::default().compresses());
+        assert!(Settings::parse("compress=on\n").compresses());
+        assert!(!Settings::parse("compress=off\n").compresses());
+        // As a person might type it.
+        let typed = Settings::parse("compress = off\nnever-compress = Slack.exe \n");
+        assert!(!typed.compresses());
+        assert_eq!(typed.never_compress, ["slack.exe"]);
+        assert!(Settings::parse("compress=maybe\n").compresses());
+        let mut settings = Settings::default();
+        settings.set_never_compress("Slack.EXE", true);
+        settings.set_never_compress("slack.exe", true);
+        assert_eq!(settings.never_compress, ["slack.exe"]);
+        settings.set_never_compress("a.exe\ncompress=on", true);
+        assert_eq!(settings.never_compress, ["slack.exe"], "a name cannot add a line");
+        settings.set_never_compress("SLACK.exe", false);
+        assert!(settings.never_compress.is_empty());
+        let damaged = "never-compress=C:\\x\\slack.exe\nnever-compress=x\nnever-compress=\n";
+        assert!(Settings::parse(damaged).never_compress.is_empty());
+    }
+
+    #[test]
     fn storage_is_bounded() {
         let many: String =
             (0..500).map(|i| format!("app=App {i}\thttps://a{i}.example.com/\t\n")).collect();
         assert_eq!(Settings::parse(&many).custom_apps.len(), MAX_CUSTOM_APPS);
+        let many: String = (0..500).map(|i| format!("never-compress=a{i}.exe\n")).collect();
+        assert_eq!(Settings::parse(&many).never_compress.len(), MAX_NEVER_COMPRESS);
         let same = "app=One\thttps://a.example.com/\t\n".repeat(3);
         assert_eq!(Settings::parse(&same).custom_apps.len(), 1);
     }

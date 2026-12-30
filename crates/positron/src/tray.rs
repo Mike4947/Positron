@@ -1,8 +1,9 @@
 //! The optional tray app: one hidden window, one timer and a native menu.
 //!
 //! Between samples the process sleeps in `GetMessageW`. A sample reads system
-//! memory and nothing else. A full scan runs only when the user asks for one or
-//! when usage has stayed above the target.
+//! memory and which windows are out of sight, and nothing else. A full scan
+//! runs only when the user asks for one, when usage has stayed above the
+//! target, or when it is above the target and an app is ready to compress.
 
 use std::cell::RefCell;
 use std::io;
@@ -10,7 +11,8 @@ use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -37,14 +39,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::apps::{self, WebApp};
 use crate::browser::{self, BrowserId};
+use crate::com::Com;
+use crate::compress::{self, Round};
 use crate::detect::Kind;
 use crate::dialog::{resource, tell, Dialog, CANCEL};
+use crate::idle::Idle;
 use crate::install;
 use crate::memory::{self, human};
 use crate::report;
 use crate::scan::{self, Scan};
 use crate::settings::{self, Settings};
-use crate::shortcut::{self, Com};
+use crate::shortcut;
 use crate::switch::{self, End, Outcome, Steps, Target, PATIENCE};
 use crate::watch::{Watch, INTERVAL_MS};
 use crate::win::wide;
@@ -67,6 +72,8 @@ const ICON_ID: u32 = 1;
 const ICON_NORMAL: u16 = 1;
 const ICON_HIGH: u16 = 2;
 const MENU_APPS: usize = 8;
+/// Time for RAM to settle after one app was compressed, before the next.
+const BETWEEN_ROUNDS_MS: u64 = 60_000;
 
 /// Tells a running tray app to read its settings again.
 pub fn announce_settings() {
@@ -92,6 +99,24 @@ struct State {
     menu_open: bool,
     settings: Settings,
     watch: Watch,
+    idle: Idle,
+    /// A round is running in the background.
+    compressing: bool,
+    next_round: u64,
+    /// The app that was compressed last, and when.
+    compressed: Option<(String, u64)>,
+}
+
+/// The result of a round and when it ended, for the next sample to collect. It
+/// is not sent as a window message, because another program could imitate one.
+static ROUND: Mutex<Option<(Round, u64)>> = Mutex::new(None);
+
+/// Counts the times that a round already running had to stop. A round does
+/// nothing more once this differs from when it started.
+static CANCELLED: AtomicU32 = AtomicU32::new(0);
+
+fn cancel_round() {
+    CANCELLED.fetch_add(1, Ordering::AcqRel);
 }
 
 thread_local! {
@@ -207,7 +232,9 @@ impl State {
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.watch.reset();
+        self.idle.reset();
         if paused {
+            cancel_round();
             // No timer means no wake-ups at all while paused.
             // SAFETY: the timer belongs to this window.
             unsafe { KillTimer(self.window, TIMER) };
@@ -221,7 +248,41 @@ impl State {
         if settings.target != self.settings.target {
             self.watch = Watch::new(settings.target);
         }
+        if !settings.compresses() {
+            self.idle = Idle::default();
+        }
+        if (settings.compresses(), &settings.never_compress)
+            != (self.settings.compresses(), &self.settings.never_compress)
+        {
+            cancel_round();
+        }
         self.settings = settings;
+    }
+
+    /// Takes in the result of the last round. Returns the app it compressed if
+    /// the user has not been told yet that Positron does this.
+    fn finish_round(&mut self) -> Option<String> {
+        let (round, ended) = ROUND.lock().ok()?.take()?;
+        self.compressing = false;
+        self.next_round = ended + BETWEEN_ROUNDS_MS;
+        round.settled.iter().for_each(|&pid| self.idle.settle(pid));
+        round.postponed.iter().for_each(|&pid| self.idle.postpone(pid, ended));
+        let name = round.compressed?.name;
+        self.compressed = Some((name.clone(), ended));
+        self.settings.compress.is_none().then_some(name)
+    }
+
+    /// The processes to look into now, if this is a good moment, and the ones
+    /// that are not ready yet.
+    fn due_round(&mut self, away: &[u32], now: u64, percent: f64) -> Option<[Vec<u32>; 2]> {
+        let due = self.idle.sample(now, away);
+        let ready = !due.is_empty()
+            && !self.compressing
+            && now >= self.next_round
+            && percent > f64::from(self.settings.target)
+            && !compress::on_battery();
+        self.compressing |= ready;
+        ready.then(|| [due, self.idle.waiting(now)])
     }
 }
 
@@ -240,6 +301,10 @@ fn notify(title: &str, text: &str) {
 }
 
 fn on_timer() {
+    // Any program can post a timer message. It must not wake a paused Positron.
+    if with(|state| state.paused) != Some(false) {
+        return;
+    }
     let Ok(memory) = memory::physical() else {
         return;
     };
@@ -254,6 +319,42 @@ fn on_timer() {
             notify(&title, &text);
         }
     }
+    compress_when_ready(percent);
+}
+
+/// Follows which apps are out of sight and starts a round when one is ready.
+fn compress_when_ready(percent: f64) {
+    if let Some(name) = with(State::finish_round).flatten() {
+        notify(&format!("Positron compressed {name}"), report::FIRST_COMPRESSION);
+        // Saying it once is enough, so remember that it was said.
+        let told = settings::update(|s| s.compress = s.compress.or(Some(true)));
+        with(|state| match told {
+            Ok(settings) => state.use_settings(settings),
+            Err(_) => state.settings.compress = Some(true),
+        });
+    }
+    if with(|state| state.settings.compresses()) != Some(true) {
+        return;
+    }
+    let away = compress::out_of_sight();
+    let start = with(|state| {
+        state.due_round(&away, now(), percent).map(|pids| (pids, state.settings.clone()))
+    });
+    let Some(Some(([due, waiting], settings))) = start else {
+        return;
+    };
+    let cancelled = CANCELLED.load(Ordering::Acquire);
+    let started = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        let _com = Com::new();
+        let wanted = || CANCELLED.load(Ordering::Acquire) == cancelled;
+        let round = compress::round(&due, &waiting, &settings, wanted);
+        if let Ok(mut slot) = ROUND.lock() {
+            *slot = Some((round, now()));
+        }
+    });
+    if started.is_err() {
+        with(|state| state.compressing = false);
+    }
 }
 
 #[derive(Clone)]
@@ -265,6 +366,9 @@ enum Action {
     Compare(WebApp),
     AddApp,
     Pause,
+    CompressNow,
+    Compress(bool),
+    NeverCompress(String, bool),
     Target(u8),
     Browser(BrowserId),
     StartAtLogin(bool),
@@ -323,13 +427,21 @@ fn app_menu(actions: &mut Actions, app: &WebApp, running: bool) -> Menu {
     menu
 }
 
-fn build_menu(scan: Option<&Scan>, settings: &Settings, paused: bool) -> (Menu, Actions) {
+fn build_menu(
+    scan: Option<&Scan>,
+    settings: &Settings,
+    paused: bool,
+    compressed: Option<&str>,
+) -> (Menu, Actions) {
     let mut actions = Actions(Vec::new());
     let menu = Menu::new();
     let apps = apps::all(settings);
 
     if let Ok(memory) = memory::physical() {
         menu.label(&report::headline(&memory, settings.target));
+        if let Some(line) = compressed {
+            menu.label(line);
+        }
         menu.separator();
     }
     if let Some(scan) = scan {
@@ -358,6 +470,13 @@ fn build_menu(scan: Option<&Scan>, settings: &Settings, paused: bool) -> (Menu, 
                 for reason in &group.verdict.reasons {
                     child.label(reason);
                 }
+                if group.verdict.kind.is_electron() && settings.compresses() {
+                    let program = compress::program(group);
+                    let allowed = !settings.never_compress.contains(&program);
+                    child.separator();
+                    let action = Action::NeverCompress(program, allowed);
+                    child.item(&mut actions, "Compress while minimised", allowed, action);
+                }
             }
             menu.submenu(&line, child);
         }
@@ -366,6 +485,7 @@ fn build_menu(scan: Option<&Scan>, settings: &Settings, paused: bool) -> (Menu, 
     }
 
     menu.item(&mut actions, "Scan", false, Action::Scan);
+    menu.item(&mut actions, "Compress minimised apps now", false, Action::CompressNow);
     let web = Menu::new();
     for app in &apps {
         let running = scan.is_some_and(|s| s.groups.iter().any(|g| app.matches(g)));
@@ -399,6 +519,9 @@ fn build_menu(scan: Option<&Scan>, settings: &Settings, paused: bool) -> (Menu, 
         browsers.label("Chrome or Edge was not found");
     }
     options.submenu("Browser", browsers);
+    let compresses = settings.compresses();
+    let action = Action::Compress(!compresses);
+    options.item(&mut actions, "Compress minimised apps when RAM is high", compresses, action);
     let login = install::starts_at_login();
     options.item(&mut actions, "Start Positron at login", login, Action::StartAtLogin(!login));
     options.separator();
@@ -422,12 +545,15 @@ fn show_menu(at: POINT, scan_first: bool) {
     if let Ok(settings) = settings::load() {
         with(|state| state.use_settings(settings));
     }
-    let settings = with(|state| state.settings.clone()).unwrap_or_default();
+    let (settings, compressed) =
+        with(|state| (state.settings.clone(), state.compressed.clone())).unwrap_or_default();
+    let compressed = compressed
+        .map(|(name, at)| report::compressed_line(&name, now().saturating_sub(at) / 60_000));
 
     let mut scan_first = scan_first;
     let chosen = loop {
         let scan = if scan_first { scan::run().ok() } else { None };
-        let (menu, actions) = build_menu(scan.as_ref(), &settings, paused);
+        let (menu, actions) = build_menu(scan.as_ref(), &settings, paused, compressed.as_deref());
         drop(scan);
         // SAFETY: the window and menu are live. The foreground call and the empty
         // message are what Windows needs to close the menu on an outside click.
@@ -463,6 +589,15 @@ fn perform(action: Action, window: HWND) {
         Action::AddApp => run_console(&["map", "add"]),
         Action::Pause => {
             with(|state| state.set_paused(!state.paused));
+        }
+        Action::CompressNow => run_console(&["compress"]),
+        Action::Compress(on) => save(|s| s.compress = Some(on)),
+        Action::NeverCompress(program, never) => {
+            save(|s| s.set_never_compress(&program, never));
+            let saved = with(|state| state.settings.never_compress.contains(&program));
+            if saved == Some(!never) {
+                tell("The app was not added", "The list of apps to leave alone is full.");
+            }
         }
         Action::Target(target) => save(|s| s.target = target),
         Action::Browser(id) => save(|s| s.browser = Some(id)),
@@ -674,7 +809,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_POWERBROADCAST => {
             if matches!(wparam as u32, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) {
-                with(|state| state.watch.reset());
+                with(|state| {
+                    state.watch.reset();
+                    state.idle.reset();
+                    cancel_round();
+                });
             }
             return 1;
         }
@@ -759,6 +898,10 @@ pub fn run(quiet: bool) -> io::Result<()> {
         paused: false,
         menu_open: false,
         watch: Watch::new(settings.target),
+        idle: Idle::default(),
+        compressing: false,
+        next_round: 0,
+        compressed: None,
         settings,
     };
     state.add_icon();

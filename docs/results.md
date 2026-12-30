@@ -2,6 +2,43 @@
 
 Every number here was measured. Nothing is estimated.
 
+## Compressing a minimised app
+
+**Compressing one minimised VS Code gave back about 500 MiB of RAM** two minutes later, from an app that was using about
+850 MiB. That is the lower of two ways to count it, against a minimised VS Code that was left alone.
+
+| Two minutes after | Median of 6 pairs | Lowest | Highest |
+|---|---|---|---|
+| RAM in use on the whole PC, compared with the pair's other half | **577 MiB less** | 220 | 711 |
+| This app's RAM, minus the compressed copy and pages still waiting | **499 MiB less** | 252 | 574 |
+| The app's own private RAM, as Task Manager shows it | 855 → 65 MiB | | |
+
+The last row is not RAM saved. Windows keeps the compressed copy, about a third of the size. Commit did not change.
+
+| | |
+|---|---|
+| PC | Windows 11 Home build 26300, 16 logical processors, 15.7 GiB RAM, 83 to 90% in use |
+| App | VS Code 1.150.0 with a new profile and a TypeScript project of 120 files, 12 processes |
+| Method | A fresh start each time, one minute open, five minutes minimised, then compressed or left alone, in random order |
+| Data | [Every reading](compress-test.csv) |
+
+What it costs, from the same tests:
+
+| | Left alone | Compressed |
+|---|---|---|
+| Processor time of the whole PC in the first 10 s | – | about 7 s more |
+| Time to draw the window again, best case (6 of each) | 44 ms | 51 ms |
+| The same when Windows had reused the old pages (3 of each) | 50 ms | 135 ms |
+| Memory that came back by itself while minimised, after 2 min | – | 8% |
+
+All 12 processes kept running, the app answered straight away, and it closed normally each time.
+
+What this does not show:
+
+- Any other app, or how much battery it uses. Positron does not do it by itself on battery.
+- A PC with plenty of free RAM. Positron does not do it by itself below your target.
+- What Windows would have done later. When RAM gets tight it trims apps by itself, so part of the gain is doing it early.
+
 ## Web against desktop
 
 **VS Code in Chrome used 419 MiB less RAM than desktop VS Code**, across the whole PC. That is the median of 10 pairs,

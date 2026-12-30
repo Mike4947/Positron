@@ -9,7 +9,7 @@ const COOLDOWN_MS: u64 = 10 * 60_000;
 /// Usage must fall this far below the target before the next notification.
 pub const REARM_MARGIN: u8 = 5;
 /// A longer gap means the PC slept or the app was paused.
-const STALE_MS: u64 = 3 * INTERVAL_MS;
+pub const STALE_MS: u64 = 3 * INTERVAL_MS;
 
 /// All times are milliseconds from a clock that keeps running during sleep.
 #[derive(Clone, Debug)]

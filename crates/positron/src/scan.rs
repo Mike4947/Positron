@@ -7,6 +7,9 @@ use crate::group::{self, Group};
 use crate::memory::{self, Commit, Physical};
 use crate::process::{self, Process};
 
+/// Key of the group in which Windows stores compressed pages.
+pub const COMPRESSION: &str = "memory compression";
+
 pub struct Scan {
     pub physical: Physical,
     pub commit: Option<Commit>,

@@ -6,16 +6,21 @@ use std::time::Duration;
 
 use positron_core::apps::{self, WebApp};
 use positron_core::browser::{self, Browser, BrowserId};
+use positron_core::com::Com;
 use positron_core::compare::{self, Options, Ui};
-use positron_core::settings::{self, Settings, MAX_CUSTOM_APPS, MAX_TARGET, MIN_TARGET};
+use positron_core::settings::{
+    self, Settings, MAX_CUSTOM_APPS, MAX_NEVER_COMPRESS, MAX_TARGET, MIN_TARGET,
+};
 use positron_core::shortcut::{self, Removed};
 use positron_core::switch::{self, End, Outcome, Target, PATIENCE};
-use positron_core::{process, report, scan, win, VERSION};
+use positron_core::{compress, memory, process, report, scan, win, VERSION};
 
 const HELP: &str = "\
-Positron shows what is using RAM and moves desktop apps into the browser you already run.
+Positron shows what is using RAM, compresses minimised Electron apps and moves desktop apps into
+the browser you already run.
 
   positron scan [--top N] [--json]      Show RAM use and the largest apps, then exit
+  positron compress [program.exe]       Compress minimised and hidden Electron apps now
   positron apps                         List apps that have a web version
   positron open <app>                   Open the web version in your browser
   positron switch <app>                 Open the web version, then offer to close the desktop app
@@ -30,6 +35,9 @@ Positron shows what is using RAM and moves desktop apps into the browser you alr
   positron settings                     Show settings
   positron settings target <percent>    Set the RAM target
   positron settings browser chrome|edge Choose the browser
+  positron settings compress on|off     Compress minimised apps when RAM is above the target
+  positron settings compress never|allow <program.exe>
+                                        Leave one app alone, or stop doing so
   positron startup-apps                 Open the Windows page for apps that start at login
   positron version";
 
@@ -66,6 +74,8 @@ fn main() -> ExitCode {
 fn run(args: &[&str]) -> Result<(), Failure> {
     match args {
         ["scan", options @ ..] => do_scan(options),
+        ["compress"] => do_compress(None),
+        ["compress", program] => do_compress(Some(program)),
         ["apps"] => list_apps(),
         ["open", id] => open(id),
         ["switch", id] => do_switch(id),
@@ -79,6 +89,10 @@ fn run(args: &[&str]) -> Result<(), Failure> {
         ["settings"] => show_settings(),
         ["settings", "target", value] => set_target(value),
         ["settings", "browser", value] => set_browser(value),
+        ["settings", "compress", "on"] => set_compress(true),
+        ["settings", "compress", "off"] => set_compress(false),
+        ["settings", "compress", "never", program] => set_never_compress(program, true),
+        ["settings", "compress", "allow", program] => set_never_compress(program, false),
         ["startup-apps"] => {
             if switch::open_startup_settings() {
                 Ok(())
@@ -163,6 +177,38 @@ fn do_scan(options: &[&str]) -> Result<(), Failure> {
         report::scan_text(&scan, &settings, top)
     };
     say(output.trim_end());
+    Ok(())
+}
+
+/// The middle of five readings, because other programs move it all the time.
+fn available() -> Result<u64, Failure> {
+    let mut readings = Vec::new();
+    for _ in 0..5 {
+        readings.push(memory::physical().map_err(text)?.available);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    readings.sort_unstable();
+    Ok(readings[2])
+}
+
+fn do_compress(program: Option<&str>) -> Result<(), Failure> {
+    let settings = load()?;
+    let _com = Com::new();
+    let before = available()?;
+    let answers = compress::now(&settings, program).map_err(text)?;
+    if answers.is_empty() {
+        say(&match program {
+            Some(program) => format!("No Electron app called {program} is running."),
+            None => "No Electron apps are running.".into(),
+        });
+        return Ok(());
+    }
+    say(&report::compress_text(&answers));
+    if answers.iter().any(|(_, result)| result.is_ok()) {
+        say("\nWaiting 30 seconds for Windows to finish compressing...");
+        std::thread::sleep(Duration::from_secs(30));
+        say(&report::available_text(before, available()?));
+    }
     Ok(())
 }
 
@@ -333,7 +379,11 @@ fn show_settings() -> Result<(), Failure> {
         (None, Ok(found)) => format!("{} (chosen automatically)", found.id.name()),
         (_, Err(message)) => message,
     };
-    say(&format!("RAM target  {}%\nBrowser     {chosen}", settings.target));
+    let compress = if settings.compresses() { "on" } else { "off" };
+    say(&format!("RAM target  {}%\nBrowser     {chosen}\nCompress    {compress}", settings.target));
+    if !settings.never_compress.is_empty() {
+        say(&format!("            never {}", settings.never_compress.join(", ")));
+    }
     if let Ok(file) = settings::file() {
         say(&format!("File        {}", file.display()));
     }
@@ -361,6 +411,31 @@ fn set_browser(value: &str) -> Result<(), Failure> {
     }
     settings::update(|s| s.browser = Some(id)).map_err(text)?;
     say(&format!("Web versions now open in {}.", id.name()));
+    Ok(())
+}
+
+fn set_compress(on: bool) -> Result<(), Failure> {
+    settings::update(|s| s.compress = Some(on)).map_err(text)?;
+    say(if on {
+        "While the tray app runs, it compresses Electron apps that have been minimised for five \
+         minutes, if RAM is above your target and the PC is on mains power."
+    } else {
+        "The tray app no longer compresses apps by itself. \"positron compress\" still works."
+    });
+    Ok(())
+}
+
+fn set_never_compress(program: &str, never: bool) -> Result<(), Failure> {
+    if !settings::is_program_name(program) {
+        return Err("give a plain file name, such as slack.exe".into());
+    }
+    let program = program.to_lowercase();
+    let saved =
+        settings::update(|s| s.set_never_compress(&program, never)).map_err(text)?.never_compress;
+    if never && !saved.contains(&program) {
+        return Err(format!("you can leave at most {MAX_NEVER_COMPRESS} apps alone"));
+    }
+    say(&format!("Positron will {} {program}.", if never { "never compress" } else { "compress" }));
     Ok(())
 }
 

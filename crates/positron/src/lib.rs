@@ -4,12 +4,16 @@
 //! the small wrappers next to the code that needs them.
 
 pub mod apps;
+pub mod audio;
 pub mod browser;
+pub mod com;
 pub mod compare;
+pub mod compress;
 pub mod detect;
 pub mod dialog;
 pub mod evidence;
 pub mod group;
+pub mod idle;
 pub mod install;
 pub mod memory;
 pub mod pe;
