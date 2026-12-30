@@ -126,36 +126,68 @@ pub enum Verdict {
 pub struct Summary {
     pub differences: Vec<f64>,
     pub median: f64,
-    pub noise: f64,
+    /// 95% confidence interval of the median, with enough pairs.
+    pub interval: Option<(f64, f64)>,
     pub verdict: Verdict,
 }
 
 /// Differences smaller than this are never called a result.
 const SMALLEST_CLAIM_MIB: f64 = 50.0;
+/// With at least this many pairs the median has a useful 95% interval.
+const ENOUGH_FOR_INTERVAL: usize = 6;
+
+/// A 95% confidence interval for the median, from the sorted values alone. It
+/// assumes nothing about how the noise is distributed. `None` with too few values.
+pub fn median_interval(values: &[f64]) -> Option<(f64, f64)> {
+    let n = values.len();
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    // Drop `cut` values from each end while the chance that the true median lies
+    // outside, which follows a fair coin tossed n times, stays within 5%.
+    let (mut cut, mut ways, mut below) = (0, 1.0, 1.0);
+    if 2.0 * below / 2f64.powi(n as i32) > 0.05 {
+        return None;
+    }
+    loop {
+        ways *= (n - cut) as f64 / (cut + 1) as f64;
+        below += ways;
+        if 2.0 * below / 2f64.powi(n as i32) > 0.05 {
+            return Some((sorted[cut], sorted[n - 1 - cut]));
+        }
+        cut += 1;
+    }
+}
 
 /// `pairs` holds (desktop, web) medians in MiB; `spreads` the variation inside
-/// each case. The trials must also lie closer to each other than to zero,
-/// because a busy PC can shift by hundreds of MiB between two trials.
+/// each case. With few pairs, the trials must also lie closer to each other than
+/// to zero, because a busy PC can shift by hundreds of MiB between two trials.
 pub fn summarize(pairs: &[(f64, f64)], spreads: &[f64]) -> Summary {
     let differences: Vec<f64> = pairs.iter().map(|(desktop, web)| web - desktop).collect();
     let median = median(differences.clone());
-    let largest = |values: &[f64]| values.iter().copied().fold(f64::MIN, f64::max);
-    let smallest = differences.iter().copied().fold(f64::MAX, f64::min);
-    let range = largest(&differences) - smallest;
-    let noise = SMALLEST_CLAIM_MIB.max(largest(spreads)).max(range);
     let less = differences.iter().filter(|d| **d < 0.0).count();
+    let interval = median_interval(&differences).filter(|_| pairs.len() >= ENOUGH_FOR_INTERVAL);
+    let side = if median < 0.0 { Verdict::WebUsedLess } else { Verdict::WebUsedMore };
+    let within = Verdict::Inconclusive("the difference is within normal variation");
     let verdict = if pairs.len() < 3 {
         Verdict::Inconclusive("fewer than three valid paired trials")
+    } else if let Some((low, high)) = interval {
+        if high < -SMALLEST_CLAIM_MIB || low > SMALLEST_CLAIM_MIB {
+            side
+        } else {
+            within
+        }
     } else if less != 0 && less != differences.len() {
         Verdict::Inconclusive("the trials disagree about which version used less")
-    } else if median.abs() <= noise {
-        Verdict::Inconclusive("the difference is within normal variation")
-    } else if median < 0.0 {
-        Verdict::WebUsedLess
     } else {
-        Verdict::WebUsedMore
+        let largest = |values: &[f64]| values.iter().copied().fold(f64::MIN, f64::max);
+        let range = largest(&differences) - differences.iter().copied().fold(f64::MAX, f64::min);
+        if median.abs() <= SMALLEST_CLAIM_MIB.max(largest(spreads)).max(range) {
+            within
+        } else {
+            side
+        }
     };
-    Summary { differences, median, noise, verdict }
+    Summary { differences, median, interval, verdict }
 }
 
 fn cpu_times() -> io::Result<(u64, u64)> {
@@ -435,6 +467,9 @@ pub fn report(
             summary.median,
             list.join(", ")
         );
+        if let Some((low, high)) = summary.interval {
+            out += &format!("95% interval of that median: {low:+.0} to {high:+.0} MiB\n");
+        }
     }
     out += &match &summary.verdict {
         Verdict::WebUsedLess => {
@@ -528,6 +563,27 @@ mod tests {
         ] {
             assert!(matches!(v(&pairs, spread).verdict, Verdict::Inconclusive(_)), "{pairs:?}");
         }
+    }
+
+    #[test]
+    fn the_interval_matches_published_ranks() {
+        let ranks = |n: usize| median_interval(&(1..=n).map(|v| v as f64).collect::<Vec<_>>());
+        assert_eq!(ranks(5), None);
+        assert_eq!(ranks(6), Some((1.0, 6.0)));
+        assert_eq!(ranks(9), Some((2.0, 8.0)));
+        assert_eq!(ranks(10), Some((2.0, 9.0)));
+        assert_eq!(ranks(20), Some((6.0, 15.0)));
+    }
+
+    #[test]
+    fn many_trials_are_judged_by_the_interval() {
+        let judge = |web: [f64; 10]| summarize(&web.map(|w| (1000.0, w)), &[500.0]).verdict;
+        // One outlier each way does not hide a steady difference.
+        let steady = [1100.0, 700.0, 690.0, 720.0, 650.0, 710.0, 800.0, 640.0, 720.0, 100.0];
+        assert_eq!(judge(steady), Verdict::WebUsedLess);
+        assert_eq!(judge(steady.map(|w| 2000.0 - w)), Verdict::WebUsedMore);
+        let mixed = [1100.0, 700.0, 690.0, 720.0, 1050.0, 710.0, 800.0, 640.0, 720.0, 100.0];
+        assert!(matches!(judge(mixed), Verdict::Inconclusive(_)));
     }
 
     #[test]

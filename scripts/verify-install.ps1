@@ -52,7 +52,8 @@ if ((Test-Path $dir) -or (Test-Path $uninstall) -or (Test-Path $data) -or (Test-
 }
 $pathBefore = Get-UserPath
 $menuBefore = @(Get-ChildItem $menu -Recurse | ForEach-Object FullName)
-$runBefore = @((Get-Item $run -ErrorAction SilentlyContinue).Property)
+function Get-LoginEntries { (@((Get-Item $run -ErrorAction SilentlyContinue).Property) | Sort-Object) -join '|' }
+$runBefore = Get-LoginEntries
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 "Administrator: $admin"
 
@@ -111,7 +112,7 @@ Test-Step 'Windows entry is gone' (Wait-Until { -not (Test-Path $uninstall) })
 Test-Step 'tray app has exited' (-not (Get-Tray))
 Test-Step 'settings are gone' (-not (Test-Path $data))
 Test-Step 'Start menu is as before' (-not (Compare-Object $menuBefore @(Get-ChildItem $menu -Recurse | ForEach-Object FullName)))
-Test-Step 'login entries are as before' (-not (Compare-Object $runBefore @((Get-Item $run -ErrorAction SilentlyContinue).Property)))
+Test-Step 'login entries are as before' ((Get-LoginEntries) -eq $runBefore)
 $same = (Get-UserPath) -eq $pathBefore
 Test-Step 'Path is exactly as before' $same
 Test-Step 'temporary uninstaller is gone' (Wait-Until { -not (Get-ChildItem $env:TEMP -Filter 'positron-uninstall-*' -ErrorAction SilentlyContinue) })

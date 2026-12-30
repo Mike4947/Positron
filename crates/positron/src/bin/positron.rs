@@ -24,7 +24,9 @@ Positron shows what is using RAM and moves desktop apps into the browser you alr
   positron map add <name> <https address> [program.exe]
                                         Add your own app
   positron map remove <app>             Remove an app you added
-  positron compare <app> [--csv file]   Measure desktop against web in three paired trials
+  positron compare <app> [--trials N] [--csv file]
+                                        Measure desktop against web, in three pairs unless you
+                                        ask for more
   positron settings                     Show settings
   positron settings target <percent>    Set the RAM target
   positron settings browser chrome|edge Choose the browser

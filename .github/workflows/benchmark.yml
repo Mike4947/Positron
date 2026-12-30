@@ -1,0 +1,39 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vscode:
+    name: VS Code against vscode.dev
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Positron
+        shell: powershell
+        run: .\scripts\build.ps1
+      - name: Get VS Code
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://update.code.visualstudio.com/latest/win32-x64-archive/stable' -OutFile "$env:RUNNER_TEMP\vscode.zip"
+          Expand-Archive "$env:RUNNER_TEMP\vscode.zip" "$env:RUNNER_TEMP\vscode"
+          $code = Get-Item "$env:RUNNER_TEMP\vscode\Code.exe"
+          "Signature: $((Get-AuthenticodeSignature $code).SignerCertificate.Subject)"
+          "VS Code $($code.VersionInfo.ProductVersion)"
+          "Chrome $((Get-Item "$env:ProgramFiles\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion)"
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber, TotalVisibleMemorySize | Format-List
+      - name: Compare
+        run: python scripts/benchmark.py target/x86_64-pc-windows-msvc/release/positron.exe "$env:RUNNER_TEMP\vscode\Code.exe" results
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: benchmark
+          path: |
+            results
+            !results/vscode-data

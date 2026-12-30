@@ -20,10 +20,13 @@ struct FakeApp {
 }
 
 fn fake_program() -> PathBuf {
+    // Cargo versions differ in where they put the test itself, but the example is
+    // always in `examples` inside a folder above it.
     let test = std::env::current_exe().unwrap();
-    let path = test.parent().unwrap().with_file_name("examples").join("fake_app.exe");
-    assert!(path.is_file(), "run the tests with plain \"cargo test\", which builds {path:?}");
-    path
+    test.ancestors()
+        .map(|dir| dir.join(r"examples\fake_app.exe"))
+        .find(|path| path.is_file())
+        .expect("run the tests with plain \"cargo test\", which also builds the examples")
 }
 
 impl FakeApp {
