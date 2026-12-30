@@ -5,7 +5,8 @@ Every number here was measured. Nothing is estimated.
 ## Compressing a minimised app
 
 **Compressing one minimised VS Code gave back about 500 MiB of RAM** two minutes later, from an app that was using about
-850 MiB. That is the lower of two ways to count it, against a minimised VS Code that was left alone.
+850 MiB. That is the lower of two ways to count it, against a minimised VS Code that was left alone. In
+[everyday use](#the-tray-app-doing-it-by-itself) it can be less, down to nothing, when Windows has already shrunk the app.
 
 | Two minutes after | Median of 6 pairs | Lowest | Highest |
 |---|---|---|---|
@@ -33,9 +34,24 @@ What it costs, from the same tests:
 
 All 12 processes kept running, the app answered straight away, and it closed normally each time.
 
+### The tray app doing it by itself
+
+Three single runs on the same PC with other programs open. Nobody touched the app or Positron in between.
+
+| App | Before it was minimised | Just before compressing | About 2 min after | Growth of Windows' compressed memory | Given back |
+|---|---|---|---|---|---|
+| Cursor 3.21.18 | 1,144 MiB | 1,076 MiB | 212 MiB | 365 MiB | **about 500 MiB** |
+| VS Code 1.150.0 | 1,036 MiB | 450 MiB | 138 MiB | 50 MiB | **about 260 MiB** |
+| VS Code 1.150.0, with a 10-minute wait | 1,039 MiB | 184 MiB | 149 MiB | 68 MiB | **nothing** |
+
+RAM was so short that Windows had already shrunk VS Code by itself, so there was less left to do. That is why Positron
+now waits 5 minutes and not 10. After it compressed Cursor, RAM use on the PC went from 94% to 87%, but other programs
+changed too, so not all of that is Positron's doing. Each app answered within 17 ms after it was opened again, and all
+closed normally. [Every reading](live-runs.csv)
+
 What this does not show:
 
-- Any other app, or how much battery it uses. Positron does not do it by itself on battery.
+- Other apps, or how much battery it uses. Positron does not do it by itself on battery.
 - A PC with plenty of free RAM. Positron does not do it by itself below your target.
 - What Windows would have done later. When RAM gets tight it trims apps by itself, so part of the gain is doing it early.
 
@@ -68,10 +84,10 @@ in normal use.
 
 | Check | Target | Result |
 |---|---|---|
-| Private working set, 10 minutes idle in watch mode | under 10 MiB | **1.27 MiB** at most, 0.31 MiB on average |
-| CPU, same test | under 0.1% | **0.0003%** of all processors |
-| Another 10 minutes with a 60% target, so it scanned and sent a notification; the menu was also opened | the same | 3.32 MiB at most, 0.009% CPU |
-| CPU at start, first menu, each scan in the tray | – | about 50, 140 and 70 ms |
+| Private working set, 10 minutes idle in watch mode | under 10 MiB | **1.41 MiB** at most, 1.36 MiB on average |
+| CPU, same test | under 0.1% | **0.0004%** of all processors |
+| The three live runs above, in which it also scanned, notified and compressed an app | the same | 2.05 MiB at most, 0.007% CPU |
+| CPU at start, first menu, each scan in the tray, in 0.1.0 | – | about 50, 140 and 70 ms |
 | One full scan | – | 105–133 ms for about 340 processes |
 | Same source built in two folders | – | identical files |
 
@@ -82,7 +98,7 @@ Run the first two yourself with `scripts\idle-test.ps1`.
 [GitHub runs these](https://github.com/Mike4947/Positron/actions/workflows/windows.yml) on Windows Server 2025 for
 every change:
 
-- formatting, Clippy and 86 tests, 7 of them with real windows and processes
+- formatting, Clippy and 108 tests, 10 of them with real windows and processes
 - a build with Rust 1.85, the oldest supported version
 - building the installer, then a real install, upgrade, refused downgrade and removal
 

@@ -36,7 +36,7 @@ them also have a web version that runs in the browser you already use.
 - **Moves you to the web version.** It opens the page first and closes the desktop app only when you say so.
 - **Watches quietly.** One notification when RAM stays above your target. No nagging.
 - **Measures the difference** on your own PC, and says "inconclusive" when it can't tell.
-- **Stays tiny.** Under 1.3 MiB of private RAM while idle, in a 1.6 MB installer.
+- **Stays tiny.** Under 1.5 MiB of private RAM while idle, in a 1.6 MB installer.
 
 No admin rights, no service, no analytics, no network code. It never force-closes or suspends an app.
 [What it does to keep you safe](docs/how-it-works.md#safety)
@@ -76,8 +76,11 @@ It can. There are two ways, and both were measured across the whole PC, not take
 | **Compress** a minimised VS Code that used about 850 MiB | about **500 MiB** | One PC at 83 to 90% RAM use, 6 pairs |
 | **Switch** VS Code to its web version in Chrome | **419 MiB**, 95% interval 395 to 471 | A clean Windows machine, 10 pairs |
 
-Your apps, projects and extensions will change these numbers. Only VS Code was measured, so run `positron compress` or
-`positron compare vscode` to get yours. [Method and raw data](docs/results.md)
+When RAM is very short, Windows shrinks minimised apps by itself, and then there is less left to give back. With the
+tray app doing it by itself, Cursor gave back about 500 MiB, VS Code 260 MiB, and VS Code after a longer wait nothing.
+
+Your apps, projects and extensions will change these numbers. Run `positron compress` or `positron compare vscode` to
+get yours. [Method and raw data](docs/results.md)
 
 ## Good to know
 
